@@ -1,4 +1,4 @@
-"""Contract and recovery state-machine tests for Project Sentinel backend.
+"""Contract and SQLite persistence tests for Project Sentinel backend.
 
 Runs cleanly with stdlib unittest even if FastAPI isn't installed locally
 by providing a minimal decorator stub, while importing the real FastAPI app
@@ -8,12 +8,16 @@ when FastAPI is available (e.g., in CI after installing backend/requirements.txt
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+_TEMP_DB_DIR = tempfile.TemporaryDirectory()
+os.environ["SENTINEL_DB_PATH"] = str(Path(_TEMP_DB_DIR.name) / "test_sentinel.db")
 
 
 def _load_backend_module():
@@ -55,6 +59,9 @@ def _load_backend_module():
         sys.modules["fastapi.middleware"] = types.ModuleType("fastapi.middleware")
         sys.modules["fastapi.middleware.cors"] = cors_stub
 
+    if str(BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(BACKEND_DIR))
+
     spec = importlib.util.spec_from_file_location("sentinel_backend_main", BACKEND_DIR / "main.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -88,27 +95,33 @@ class ProjectSentinelBackendTests(unittest.TestCase):
         self.assertGreaterEqual(len(all_logs), len(billing_logs))
         self.assertTrue(all(log["service"] == "billing-service" for log in billing_logs))
 
-    def test_recovery_lifecycle_transitions(self) -> None:
-        action = sentinel.recovery_actions()[0]
-        action_id = action["id"]
-        orig_auth = action["authorizationStatus"]
-        orig_exec = action["executionStatus"]
-        orig_len = len(action["auditTrail"])
-        try:
-            approved = sentinel.approve_recovery(action_id, {"comment": "test-approve"})
-            self.assertEqual(approved["authorizationStatus"], "authorized")
-            self.assertEqual(approved["executionStatus"], "approved")
+    def test_recovery_lifecycle_persists_to_sqlite(self) -> None:
+        import db as state_db
 
-            executed = sentinel.execute_recovery(action_id, {})
-            self.assertEqual(executed["executionStatus"], "succeeded")
+        db_path = os.environ["SENTINEL_DB_PATH"]
+        action_id = sentinel.recovery_actions()[0]["id"]
 
-            verified = sentinel.verify_recovery(action_id, {})
-            self.assertEqual(verified["verificationResult"]["status"], "passed")
-        finally:
-            action["authorizationStatus"] = orig_auth
-            action["executionStatus"] = orig_exec
-            del action["auditTrail"][orig_len:]
-            action.pop("verificationResult", None)
+        approved = sentinel.approve_recovery(action_id, {"comment": "phase4-sqlite-approve"})
+        self.assertEqual(approved["authorizationStatus"], "authorized")
+        self.assertEqual(approved["executionStatus"], "approved")
+
+        # Re-read straight from SQLite to prove state persisted beyond in-memory dicts
+        persisted = state_db.get_recovery_action(action_id, db_path=db_path)
+        self.assertIsNotNone(persisted)
+        assert persisted is not None
+        self.assertEqual(persisted["authorizationStatus"], "authorized")
+        self.assertEqual(persisted["auditTrail"][-1]["detail"], "phase4-sqlite-approve")
+
+        executed = sentinel.execute_recovery(action_id, {})
+        self.assertEqual(executed["executionStatus"], "succeeded")
+
+        verified = sentinel.verify_recovery(action_id, {})
+        self.assertEqual(verified["verificationResult"]["status"], "passed")
+
+        persisted_after = state_db.get_recovery_action(action_id, db_path=db_path)
+        assert persisted_after is not None
+        self.assertEqual(persisted_after["executionStatus"], "succeeded")
+        self.assertEqual(persisted_after["verificationResult"]["canonicalStatus"], "RECOVERED")
 
     def test_monitoring_summary_and_dependencies(self) -> None:
         summary = sentinel.monitoring_summary()

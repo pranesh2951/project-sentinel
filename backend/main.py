@@ -7,7 +7,12 @@ from typing import Any
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Project Sentinel Backend", version="1.0.0")
+try:
+    from backend import db as state_db
+except ImportError:
+    import db as state_db  # type: ignore[no-redef]
+
+app = FastAPI(title="Project Sentinel Backend", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -521,90 +526,93 @@ def telemetry_traces(service: str | None = None) -> list[dict[str, Any]]:
     return traces
 
 
+state_db.init_db(RECOVERY_ACTIONS)
+
+
 @app.get("/api/v1/recovery/actions")
 def recovery_actions() -> list[dict[str, Any]]:
-    return RECOVERY_ACTIONS
+    return state_db.list_recovery_actions()
 
 
 @app.post("/api/v1/recovery/actions/{action_id}/approve")
 def approve_recovery(action_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    for act in RECOVERY_ACTIONS:
-        if act["id"] == action_id:
-            act["authorizationStatus"] = "authorized"
-            act["executionStatus"] = "approved"
-            act["auditTrail"].append(
-                {
-                    "id": f"aud-{len(act['auditTrail']) + 1}",
-                    "timestamp": _now_iso(),
-                    "actor": "operator",
-                    "event": "APPROVED",
-                    "detail": (payload or {}).get("comment", "Approved by operator"),
-                }
-            )
-            return act
-    return RECOVERY_ACTIONS[0]
+    act = state_db.get_recovery_action(action_id)
+    if act is None:
+        act = state_db.list_recovery_actions()[0]
+    act["authorizationStatus"] = "authorized"
+    act["executionStatus"] = "approved"
+    act["auditTrail"].append(
+        {
+            "id": f"aud-{len(act['auditTrail']) + 1}",
+            "timestamp": _now_iso(),
+            "actor": "operator",
+            "event": "APPROVED",
+            "detail": (payload or {}).get("comment", "Approved by operator"),
+        }
+    )
+    return state_db.save_recovery_action(act, _now_iso())
 
 
 @app.post("/api/v1/recovery/actions/{action_id}/reject")
 def reject_recovery(action_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    for act in RECOVERY_ACTIONS:
-        if act["id"] == action_id:
-            act["authorizationStatus"] = "rejected"
-            act["executionStatus"] = "rejected"
-            act["auditTrail"].append(
-                {
-                    "id": f"aud-{len(act['auditTrail']) + 1}",
-                    "timestamp": _now_iso(),
-                    "actor": "operator",
-                    "event": "REJECTED",
-                    "detail": (payload or {}).get("reason", "Rejected by operator"),
-                }
-            )
-            return act
-    return RECOVERY_ACTIONS[0]
+    act = state_db.get_recovery_action(action_id)
+    if act is None:
+        act = state_db.list_recovery_actions()[0]
+    act["authorizationStatus"] = "rejected"
+    act["executionStatus"] = "rejected"
+    act["auditTrail"].append(
+        {
+            "id": f"aud-{len(act['auditTrail']) + 1}",
+            "timestamp": _now_iso(),
+            "actor": "operator",
+            "event": "REJECTED",
+            "detail": (payload or {}).get("reason", "Rejected by operator"),
+        }
+    )
+    return state_db.save_recovery_action(act, _now_iso())
 
 
 @app.post("/api/v1/recovery/actions/{action_id}/execute")
 def execute_recovery(action_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    for act in RECOVERY_ACTIONS:
-        if act["id"] == action_id:
-            act["executionStatus"] = "succeeded"
-            act["executedAt"] = _now_iso()
-            act["executionAttemptCount"] = (act.get("executionAttemptCount") or 0) + 1
-            act["auditTrail"].append(
-                {
-                    "id": f"aud-{len(act['auditTrail']) + 1}",
-                    "timestamp": _now_iso(),
-                    "actor": "sentinel-executor",
-                    "event": "EXECUTED",
-                    "detail": f"Executed {act['actionKey']} successfully.",
-                }
-            )
-            return act
-    return RECOVERY_ACTIONS[0]
+    act = state_db.get_recovery_action(action_id)
+    if act is None:
+        act = state_db.list_recovery_actions()[0]
+    act["executionStatus"] = "succeeded"
+    act["executedAt"] = _now_iso()
+    act["executionAttemptCount"] = (act.get("executionAttemptCount") or 0) + 1
+    act["auditTrail"].append(
+        {
+            "id": f"aud-{len(act['auditTrail']) + 1}",
+            "timestamp": _now_iso(),
+            "actor": "sentinel-executor",
+            "event": "EXECUTED",
+            "detail": f"Executed {act['actionKey']} successfully.",
+        }
+    )
+    return state_db.save_recovery_action(act, _now_iso())
 
 
 @app.post("/api/v1/recovery/actions/{action_id}/verify")
 def verify_recovery(action_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    for act in RECOVERY_ACTIONS:
-        if act["id"] == action_id:
-            act["verificationResult"] = {
-                "id": f"ver-{action_id}",
-                "recoveryActionId": action_id,
-                "status": "passed",
-                "canonicalStatus": "RECOVERED",
-                "checkedAt": _now_iso(),
-                "latencyBeforeMs": 312,
-                "latencyAfterMs": 38,
-                "errorRateBeforePercent": 2.84,
-                "errorRateAfterPercent": 0.11,
-                "healthChecksPassed": True,
-                "summary": "Latency and error rate returned to healthy baseline.",
-                "evidenceNotes": ["P99 latency dropped from 312ms to 38ms"],
-                "confirmedByBackend": True,
-            }
-            return act
-    return RECOVERY_ACTIONS[0]
+    act = state_db.get_recovery_action(action_id)
+    if act is None:
+        act = state_db.list_recovery_actions()[0]
+    act["verificationResult"] = {
+        "id": f"ver-{action_id}",
+        "recoveryActionId": action_id,
+        "status": "passed",
+        "canonicalStatus": "RECOVERED",
+        "checkedAt": _now_iso(),
+        "latencyBeforeMs": 312,
+        "latencyAfterMs": 38,
+        "errorRateBeforePercent": 2.84,
+        "errorRateAfterPercent": 0.11,
+        "healthChecksPassed": True,
+        "summary": "Latency and error rate returned to healthy baseline.",
+        "evidenceNotes": ["P99 latency dropped from 312ms to 38ms"],
+        "confirmedByBackend": True,
+    }
+    return state_db.save_recovery_action(act, _now_iso())
 
 
 @app.get("/api/v1/monitoring/summary")
