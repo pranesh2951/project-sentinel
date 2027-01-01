@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -14,9 +15,12 @@ except ImportError:
 
 app = FastAPI(title="Project Sentinel Backend", version="1.1.0")
 
+_DEFAULT_CORS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
+_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("SENTINEL_CORS_ORIGINS", _DEFAULT_CORS).split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
